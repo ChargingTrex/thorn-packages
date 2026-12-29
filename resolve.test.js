@@ -71,3 +71,24 @@ test("discover FFmpeg releases from the tarball index", async t => {
   t.mock.method(globalThis, "fetch", async () => new Response(html))
   assert.deepEqual(await resolve(), { versions: ["9.1", "8.1.4", "8.1.2", "8.0.1"] })
 })
+
+test("discover stable Android NDK releases from repository2-3.xml", async t => {
+  const { default: resolve } = await import("./android-ndk-bin/resolve.js")
+  const xml = [
+    "<url>android-ndk-r31-beta1-linux-x86_64.zip</url>",
+    "<url>android-ndk-r30-beta3-linux.zip</url>",
+    "<url>android-ndk-r27d-linux.zip</url>",
+    "<url>android-ndk-r30-linux.zip</url>",
+    "<url>android-ndk-r28-linux.zip</url>",
+    "<url>android-ndk-r28c-linux.zip</url>",
+    "<url>android-ndk-r29-linux.zip</url>",
+    "<url>android-ndk-r29-darwin.zip</url>",
+    "<url>android-ndk-r28c-linux.zip</url>",
+    "<url>android-ndk-r22b-linux-x86_64.zip</url>",
+  ].join("\n")
+  t.mock.method(globalThis, "fetch", async () => new Response(xml))
+  assert.deepEqual(await resolve(), {
+    versions: ["r30", "r29", "r28c", "r28", "r27d"],
+    aliases: { latest: "r30" },
+  })
+})
