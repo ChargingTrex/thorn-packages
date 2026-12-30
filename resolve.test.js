@@ -92,3 +92,47 @@ test("discover stable Android NDK releases from repository2-3.xml", async t => {
     aliases: { latest: "r30" },
   })
 })
+
+test("discover stable AWS-LC releases sorted by semver, ignoring FIPS and prereleases", async t => {
+  const { default: resolve } = await import("./awslc/resolve.js")
+  const token = process.env.GITHUB_TOKEN
+  delete process.env.GITHUB_TOKEN
+  t.after(() => { if (token === undefined) delete process.env.GITHUB_TOKEN; else process.env.GITHUB_TOKEN = token })
+  let auth
+  t.mock.method(globalThis, "fetch", async (url, init) => {
+    auth = init.headers.Authorization
+    return Response.json([
+      // v4.4.0 published after v5.19.0 must not beat v5.19.0.
+      { tag_name: "v4.4.0", draft: false, prerelease: false },
+      { tag_name: "v5.19.0", draft: false, prerelease: false },
+      { tag_name: "v5.20.0-rc1", draft: false, prerelease: true },
+      { tag_name: "v5.20.0", draft: true, prerelease: false },
+      { tag_name: "v5.21.0", draft: false, prerelease: true },
+      { tag_name: "AWS-LC-FIPS-2.0.18", draft: false, prerelease: false },
+      { tag_name: "AWS-LC-FIPS-3.0.0", draft: false, prerelease: false },
+      { tag_name: "v5.9.0", draft: false, prerelease: false },
+      { tag_name: "v5.10.0", draft: false, prerelease: false },
+      { tag_name: "v5.19.0", draft: false, prerelease: false },
+    ])
+  })
+  assert.deepEqual(await resolve(), {
+    versions: ["5.19.0", "5.10.0", "5.9.0", "4.4.0"],
+    aliases: { latest: "5.19.0" },
+  })
+  assert.equal(auth, undefined)
+})
+
+test("discover Argon2 date-tagged releases sorted descending", async t => {
+  const { default: resolve } = await import("./argon2/resolve.js")
+  t.mock.method(globalThis, "fetch", async () => Response.json([
+    { name: "20171227" },
+    { name: "20190702" },
+    { name: "20161029" },
+    { name: "v1.0.0-rc1" },
+    { name: "20190702" },
+  ]))
+  assert.deepEqual(await resolve(), {
+    versions: ["20190702", "20171227", "20161029"],
+    aliases: { latest: "20190702" },
+  })
+})
