@@ -1,14 +1,13 @@
 // Static, position-independent reference Argon2 library.
 // Pass `config: { prefix: "my_argon2" }` to prefix all public and internal
 // symbols (used by `awslc` with `anomaly_argon2`).
-// windows-amd64 is omitted: MSVC /MD builds need MSVC CRT/Windows SDK and a
-// Windows toolchain (not yet packaged in thorn-packages).
 const version = thorn.version
 const platform = thorn.platform
-const mac = platform === "darwin-arm64"
+const apple = platform === "darwin-arm64" || platform === "darwin-amd64" || platform === "ios-arm64" || platform === "ios-sim-arm64"
+const win = platform === "windows-amd64"
 const arm64Linux = platform === "linux-arm64"
 const android = platform === "android-arm64"
-const builder = mac ? "darwin-arm64" : "linux-amd64"
+const builder = win ? "windows-amd64" : (apple ? "darwin-arm64" : "linux-amd64")
 const host = platform === builder ? {} : { platform: builder }
 
 const prefix = thorn.config.prefix || ""
@@ -18,20 +17,24 @@ if (prefix && !/^[A-Za-z_][A-Za-z0-9_]*$/.test(prefix)) {
 const libName = prefix || "argon2"
 const guard = prefix ? prefix.toUpperCase() : ""
 
-const cmake = thorn.import("cmake", host)
-const ninja = thorn.import("ninja", host)
-const coreutils = thorn.import("coreutils", host)
-const tools = [cmake, ninja, coreutils]
+const tools = []
 const env = {}
 
-if (platform === "linux-amd64") {
-  tools.push(thorn.import("gcc"))
-} else if (arm64Linux) {
-  tools.push(thorn.import("gcc-aarch64-bootstrap", { platform: "linux-amd64" }))
-} else if (android) {
-  const ndk = thorn.import("android-ndk-bin", { platform: "linux-amd64" })
-  tools.push(ndk)
-  env.ANDROID_NDK_HOME = ndk.path()
+if (!win) {
+  tools.push(
+    thorn.import("cmake", host),
+    thorn.import("ninja", host),
+    thorn.import("coreutils", host),
+  )
+  if (platform === "linux-amd64") {
+    tools.push(thorn.import("gcc"))
+  } else if (arm64Linux) {
+    tools.push(thorn.import("gcc-aarch64-bootstrap", { platform: "linux-amd64" }))
+  } else if (android) {
+    const ndk = thorn.import("android-ndk-bin", { platform: "linux-amd64" })
+    tools.push(ndk)
+    env.ANDROID_NDK_HOME = ndk.path()
+  }
 }
 
 const publicPrefixHeader = prefix ? [
@@ -193,7 +196,72 @@ cat <<'ARGON2_INT_EOF' > "$work/cmake/${prefix}_internal_prefix.h"
 ${internalPrefixHeader}ARGON2_INT_EOF
 ` : ""
 
-export default thorn.build({
+const winScript = [
+  `$ErrorActionPreference = 'Stop'`,
+  `trap { [Console]::Error.WriteLine($_); exit 1 }`,
+  `$utf8 = New-Object System.Text.UTF8Encoding($false)`,
+  `$src = (Get-Location).Path`,
+  `$work = Join-Path $src '.thorn-build'`,
+  `$outDir = $env:out`,
+  `$jobs = if ($env:THORN_CORES) { $env:THORN_CORES } else { '4' }`,
+  `New-Item -ItemType Directory -Force -Path "$work\\cmake","$work\\inc","$work\\build" | Out-Null`,
+  `[IO.File]::WriteAllText("$work\\cmake\\CMakeLists.txt", $env:ARGON2_CMAKE, $utf8)`,
+  `if ($env:ARGON2_PUB) { [IO.File]::WriteAllText("$work\\inc\\${prefix}_prefix.h", $env:ARGON2_PUB, $utf8) }`,
+  `if ($env:ARGON2_INT) { [IO.File]::WriteAllText("$work\\cmake\\${prefix}_internal_prefix.h", $env:ARGON2_INT, $utf8) }`,
+  `Remove-Item Env:THORN_PS,Env:ARGON2_CMAKE,Env:ARGON2_PUB,Env:ARGON2_INT -ErrorAction SilentlyContinue`,
+  `$hdr = ([IO.File]::ReadAllText("$src\\include\\argon2.h")) -replace "\\r\\n", "\`n"`,
+  `$old = "#elif _MSC_VER\`n#define ARGON2_PUBLIC __declspec(dllexport)\`n#define ARGON2_LOCAL"`,
+  `$new = "#elif defined(_MSC_VER)\`n#define ARGON2_PUBLIC\`n#define ARGON2_LOCAL"`,
+  `if (-not $hdr.Contains($old)) { throw 'unexpected ARGON2_PUBLIC MSVC block in argon2.h' }`,
+  `$hdr = $hdr.Replace($old, $new)`,
+  ...(prefix ? [
+    `$g = '#define ARGON2_H'`,
+    `if (-not $hdr.Contains($g)) { throw 'missing ARGON2_H guard in argon2.h' }`,
+    `$idx = $hdr.IndexOf($g) + $g.Length`,
+    `$hdr = $hdr.Substring(0, $idx) + "\`n\`n#include \`"${prefix}_prefix.h\`"" + $hdr.Substring($idx)`,
+  ] : []),
+  `[IO.File]::WriteAllText("$work\\inc\\argon2.h", $hdr, $utf8)`,
+  `$env:SystemDrive = 'C:'`,
+  `$env:windir = $env:SystemRoot`,
+  `$env:ComSpec = "$env:SystemRoot\\System32\\cmd.exe"`,
+  `$env:ProgramFiles = 'C:\\Program Files'`,
+  `Set-Item -Path 'Env:ProgramFiles(x86)' -Value 'C:\\Program Files (x86)'`,
+  `$env:ProgramData = 'C:\\ProgramData'`,
+  `$env:PATHEXT = '.COM;.EXE;.BAT;.CMD'`,
+  `$env:PATH = "$env:SystemRoot\\System32;$env:SystemRoot;$env:SystemRoot\\System32\\Wbem;C:\\Program Files\\CMake\\bin;C:\\ProgramData\\chocolatey\\bin;C:\\Program Files\\NASM"`,
+  `$vc = Get-ChildItem -Path 'C:\\Program Files\\Microsoft Visual Studio\\*\\*\\VC\\Auxiliary\\Build\\vcvars64.bat','C:\\Program Files (x86)\\Microsoft Visual Studio\\*\\*\\VC\\Auxiliary\\Build\\vcvars64.bat' -ErrorAction SilentlyContinue | Select-Object -First 1`,
+  `if (-not $vc) { throw 'vcvars64.bat not found' }`,
+  `$keep = @('PATH','INCLUDE','LIB','LIBPATH','VCToolsInstallDir','WindowsSdkDir','WindowsSDKVersion','UCRTContentRoot','UniversalCRTSdkDir','VCINSTALLDIR','VSINSTALLDIR','Platform','VSCMD_ARG_TGT_ARCH')`,
+  `& $env:ComSpec /d /s /c "\`"$($vc.FullName)\`" >nul && set" | ForEach-Object {`,
+  `  $eq = $_.IndexOf('=')`,
+  `  if ($eq -gt 0) { $k = $_.Substring(0, $eq); if ($keep -icontains $k) { Set-Item -Path "Env:$k" -Value $_.Substring($eq + 1) } }`,
+  `}`,
+  `if ($LASTEXITCODE) { throw "vcvars64.bat failed ($LASTEXITCODE)" }`,
+  `& cmake -S "$work\\cmake" -B "$work\\build" -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_POSITION_INDEPENDENT_CODE=ON -DCMAKE_C_COMPILER=cl -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreadedDLL "-DARGON2_SRC_DIR=$src" "-DARGON2_GEN_INCLUDE_DIR=$work\\inc"`,
+  `if ($LASTEXITCODE) { throw "cmake configure failed ($LASTEXITCODE)" }`,
+  `& cmake --build "$work\\build" --target "${libName}" -j $jobs`,
+  `if ($LASTEXITCODE) { throw "cmake build failed ($LASTEXITCODE)" }`,
+  `New-Item -ItemType Directory -Force -Path "$outDir\\lib","$outDir\\include","$outDir\\share\\licenses\\argon2" | Out-Null`,
+  `Copy-Item -LiteralPath "$work\\build\\${libName}.lib" -Destination "$outDir\\lib\\${libName}.lib"`,
+  `Copy-Item -LiteralPath "$work\\inc\\argon2.h" -Destination "$outDir\\include\\argon2.h"`,
+  ...(prefix ? [`Copy-Item -LiteralPath "$work\\inc\\${prefix}_prefix.h" -Destination "$outDir\\include\\${prefix}_prefix.h"`] : []),
+  `Copy-Item -LiteralPath "$src\\LICENSE" -Destination "$outDir\\share\\licenses\\argon2\\LICENSE"`,
+].join("\n")
+
+export default win ? thorn.build({
+  name: "argon2",
+  version,
+  runsOn: "windows-amd64",
+  source: {
+    url: `https://github.com/P-H-C/phc-winner-argon2/archive/refs/tags/${version}.tar.gz`,
+  },
+  env: {
+    THORN_PS: winScript,
+    ARGON2_CMAKE: cmakeLists,
+    ...(prefix ? { ARGON2_PUB: publicPrefixHeader, ARGON2_INT: internalPrefixHeader } : {}),
+  },
+  run: ["cmd.exe", "/d", "/c", "%SystemRoot%\\System32\\WindowsPowerShell\\v1.0\\powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", "Invoke-Expression", "$env:THORN_PS"],
+}) : thorn.build({
   name: "argon2",
   version,
   runsOn: builder,
@@ -269,6 +337,22 @@ ${prefixSetup}
         set -- \\
           -DCMAKE_OSX_ARCHITECTURES=arm64 \\
           -DCMAKE_OSX_DEPLOYMENT_TARGET=14.4
+        ;;
+      darwin-amd64)
+        export MACOSX_DEPLOYMENT_TARGET=14.4
+        set -- \\
+          -DCMAKE_OSX_ARCHITECTURES=x86_64 \\
+          -DCMAKE_OSX_DEPLOYMENT_TARGET=14.4
+        ;;
+      ios-arm64|ios-sim-arm64)
+        set -- \\
+          -DCMAKE_SYSTEM_NAME=iOS \\
+          -DCMAKE_OSX_SYSROOT="$SDKROOT" \\
+          -DCMAKE_OSX_ARCHITECTURES=arm64 \\
+          -DCMAKE_OSX_DEPLOYMENT_TARGET=17.4 \\
+          -DCMAKE_TRY_COMPILE_TARGET_TYPE=STATIC_LIBRARY \\
+          -DCMAKE_C_COMPILER=clang \\
+          -DCMAKE_C_FLAGS="-ffile-prefix-map=$src=."
         ;;
     esac
 
